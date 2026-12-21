@@ -314,14 +314,16 @@ BIOS_WRITE_PROC:
         CP 1
         JR Z, BIOS_WRITE_IMMEDIATELY
         ; C=0: write can be deferred
-
+BIOS_WRITE_DEFERRED:
         CALL CALC_CFLBA_FROM_PART_ADR
         OR A
-        JR Z, BIOS_WRITE_FLUSH_DEFFERED_AND_ERR
+        JP Z, BIOS_WRITE_FLUSH_DEFFERED_AND_ERR
         CALL CFRSECT_WITH_CACHE         ; cache hit: free. cache miss: flushes
                                         ; any old dirty block first, then reads
         OR A
-        JR NZ, BIOS_WRITE_RET_ERR
+        JP NZ, BIOS_WRITE_RET_ERR
+BIOS_WRITE_MERGE:
+        ; BLKDAT holds the block for CFLBA: merge the record and defer the write
         CALL BIOS_CALC_SECT_IN_BUFFER   ; DE = sector offset within BLKDAT
         LD HL, BLKDAT
         ADD HL, DE
@@ -331,7 +333,7 @@ BIOS_WRITE_PROC:
         LDIR                            ; merge 128 bytes into buffer
         LD A, 1
         LD (DEFERREDWR), A              ; mark dirty, no card I/O yet
-        JR BIOS_WRITE_RET_OK
+        JP BIOS_WRITE_RET_OK
 
 BIOS_WRITE_IMMEDIATELY:
         ; C=1: CP/M requires this sector committed to card right now
@@ -349,7 +351,11 @@ BIOS_WRITE_IMMEDIATELY:
         LD HL, (DISK_DMA)
         LD BC, 0080H
         LDIR
-        ; Now write the whole 512-byte block immediately
+        ; Now write the whole 512-byte block immediately. Mark it dirty first:
+        ; if the write fails the merged record stays pending and a later
+        ; flush retries it instead of the record being dropped.
+        LD A, 1
+        LD (DEFERREDWR), A
         LD DE, BLKDAT
         CALL CFWSECT
         OR A
@@ -364,50 +370,47 @@ BIOS_WRITE_IMMEDIATELY:
         JR BIOS_WRITE_RET_OK
 
 BIOS_WRITE_NEW_TRACK:
-        ; C=2: first sector of a freshly allocated block.
-        ; CP/M guarantees this is the FIRST write to this 512-byte CF block,
-        ; so we don't need to read the card first - we construct the whole
-        ; block in RAM (1 real sector + 3 x 0xE5 filler) and defer the write.
-        ;
-        ; BUG1 FIX: flush any pending deferred write BEFORE touching BLKDAT.
-        ; The old code went straight to filling BLKDAT with 0xE5, which
-        ; overwrote whatever dirty data was sitting in the buffer from a
-        ; previous C=0 deferred write, then called CFUPDPLBA which clobbered
-        ; the old LBA reference, making that dirty block permanently
-        ; unrecoverable. This is the data-loss bug that caused the original
-        ; author to bypass deferred writes entirely with JP BIOS_WRITE_IMMEDIATELY.
-        CALL CFFLUSHDEFFERED
+        ; C=2: a write that allocated a new 2K block. The BDOS passes C=2 for
+        ; whichever record allocated the block: record 0 for sequential
+        ; writes, any record for random writes (BDOS 34/40). Only when it is
+        ; the block's first record is nothing of the block on the card yet:
+        ; BDOS 40 zero-fills the whole block before it writes its record
+        ; with C=2. So skip the pre-read only for the first record of a
+        ; block; any other record is an ordinary deferred write (C=0).
+        LD A, (DISK_SECTOR)
         OR A
-        JR NZ, BIOS_WRITE_RET_ERR      ; flush of old block failed - stop here.
-                                        ; DEFERREDWR stays 1 so old block is
-                                        ; not silently abandoned; caller gets error.
-
-        ; Now BLKDAT is safe to overwrite.
-        LD HL, BLKDAT+128               ; fill sectors 1-3 with 0xE5 (unallocated)
-        LD (HL), 0E5H
-        LD DE, BLKDAT+128+1
-        LD BC, 384-1
-        LDIR
-        LD DE, BLKDAT                   ; copy sector 0 from CP/M's DMA buffer
-        LD HL, (DISK_DMA)
-        LD BC, 0080H
-        LDIR
-
+        JP NZ, BIOS_WRITE_DEFERRED      ; not the first record of a CF block
+        LD A, (DISK_TRACK)
+        SUB DPB_OFF & 0FFH
+        AND BLS_CF-1
+        JP NZ, BIOS_WRITE_DEFERRED      ; not the first CF block of a 2K block
         CALL CALC_CFLBA_FROM_PART_ADR
         OR A
         JR Z, BIOS_WRITE_FLUSH_DEFFERED_AND_ERR
-
-        ; Update LBA bookkeeping to describe the NEW block now sitting in BLKDAT.
-        ; CFUPDPLBA must happen BEFORE setting DEFERREDWR=1, so that if
-        ; CFRSECT_WITH_CACHE is called for this same LBA next, it sees a
-        ; cache hit (CFLBA==PCFLBA, CFVAL=1) rather than evicting and
-        ; re-reading from the card (which would overwrite our freshly built block).
-        CALL CFUPDPLBA
+        ; Already in the buffer: an ordinary merge (always safe)
+        LD A, (CFVAL)
+        OR A
+        JR Z, BIOS_WRITE_NEW_MISS
+        LD HL, CFLBA3
+        LD DE, PCFLBA3
+        CALL IS32BIT_EQUAL
+        OR A
+        JR NZ, BIOS_WRITE_MERGE
+BIOS_WRITE_NEW_MISS:
+        ; Write out the old dirty block (if any) before BLKDAT is reused.
+        ; On failure it stays dirty and the caller gets an error.
+        CALL CFFLUSHDEFFERED
+        OR A
+        JR NZ, BIOS_WRITE_RET_ERR
+        LD HL, BLKDAT                   ; unwritten sectors read as E5
+        LD (HL), 0E5H
+        LD DE, BLKDAT+1
+        LD BC, 512-1
+        LDIR
+        CALL CFUPDPLBA                  ; BLKDAT now describes CFLBA
         LD A, 1
-        LD (CFVAL), A                   ; BLKDAT is now valid for this LBA
-        LD A, 1
-        LD (DEFERREDWR), A              ; defer the physical write
-        JR BIOS_WRITE_RET_OK
+        LD (CFVAL), A
+        JP BIOS_WRITE_MERGE
 
 BIOS_WRITE_FLUSH_DEFFERED_AND_ERR:
         CALL CFFLUSHDEFFERED
@@ -739,6 +742,9 @@ DISKA_DPH:
 				DW	0000H		; CSV
 				DW	DISKA_ALV	; ALV
 
+DPB_OFF		EQU	0011H		; reserved tracks (boot area)
+BLS_CF		EQU	2048/512	; CF blocks (tracks) per allocation block
+
 DISKA_DPB:
 				DW	4			; SPT (four 128 bytes per 512 byte track)
 				DB	4			; BSH (for BLS 2048)
@@ -749,7 +755,7 @@ DISKA_DPB:
 				DB	0FFH		; AL0
 				DB	00H			; AL1
 				DW	0000H		; CKS
-				DW	0011H		; OFF
+				DW	DPB_OFF		; OFF
 				
 DISKA_ALV:
 				DS	(4065/8)+1

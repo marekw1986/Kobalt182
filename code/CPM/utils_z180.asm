@@ -95,7 +95,6 @@ BLUR81: RRA
 ; Checks if 32bit values pointed by HL and DE are equal        
 IS32BIT_EQUAL:
     LD B, 4        		; Set counter for 4 bytes
-    LD A, 1        		; Assume values are equal (flag set to 1)
 IS32BIT_EQUAL_LOOP:
     LD A, (DE)          	; Load byte from second value (ADDR2)
     CP (HL)           		; Compare with byte at first value (ADDR1)
@@ -104,7 +103,8 @@ IS32BIT_EQUAL_LOOP:
     INC DE           		; Move to next byte in ADDR2
     DEC B           		; Decrement byte counter
     JR NZ, IS32BIT_EQUAL_LOOP  ; Repeat until all bytes are checked
-    RET             		; Return with A = 1 (equal)
+    LD A, 1        		; Equal: return A = 1 (A held the last byte compared)
+    RET
 IS32BIT_NOT_EQUAL:
     XOR A        		; Set A = 0 (not equal)
     RET             		; Return

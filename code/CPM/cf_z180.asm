@@ -95,22 +95,10 @@ CFRSECT_WITH_CACHE:
 		XOR A						; Store 0 in A to signalize no err
 		RET
 CFRSECT_WITH_CACHE_PERFORM:
-        ; Check if we had deferred write - if so, we need to write that data
-        ; out of buffer before reading new ones
-        LD A, (DEFERREDWR)
+        ; Write out a pending deferred block before BLKDAT is reused
+        CALL CFFLUSHDEFFERED
         OR A
-        JR Z, CFRSECT_WITH_CACHE_PERFORM1       ; No deferred data to write in buffer - just read
-        ; Otherwise write data in buffer to CF card first
-        ; We need to use old LBA values for write!!!
-        CALL CFSWAPLBA
-        LD DE, BLKDAT
-        CALL CFWSECT
-        ; Check result of write operation
-        OR A
-        JR NZ, CFRSECT_WITH_CACHE_BAD
-        XOR A
-        LD (DEFERREDWR), A                      ; No longer defererred write - clear flag
-        CALL CFSWAPLBA                          ; Restore original LBA values
+        JR NZ, CFRSECT_WITH_CACHE_BAD   ; still dirty, BLKDAT untouched
 CFRSECT_WITH_CACHE_PERFORM1:        
 		CALL CFSLBA						;SET LBA
 		LD A, 01H
@@ -167,20 +155,25 @@ CFGETMBR:
 		CALL CFCHERR
 		RET
         
+; Writes the deferred block (if any) to the card.
+; The block in BLKDAT belongs to PCFLBAx, which may differ from CFLBAx
+; (the current request), so swap them for the write and swap back.
+; Returns A=0 on success (or nothing to do). On error DEFERREDWR stays set,
+; so the data is not lost and the next flush retries it.
+; CFVAL is not checked: an error path may clear it while data is pending.
 CFFLUSHDEFFERED:
-		LD A, (CFVAL)						; Check if we have valid data in buffer
-		OR A
-		RET Z                               ; If not, return
-        ; Check if we had deferred write
         LD A, (DEFERREDWR)
         OR A
-        RET Z                               ; No deferred data to write in buffer - just return
-        ; Otherwise write data in buffer to CF card
-        ; We use current setting of LBAs (no swap)
+        RET Z                           ; nothing pending
+        CALL CFSWAPLBA
         LD DE, BLKDAT
         CALL CFWSECT
-        XOR A
-        LD (DEFERREDWR), A
+        PUSH AF
+        CALL CFSWAPLBA                  ; restore, success or not
+        POP AF
+        OR A
+        RET NZ                          ; write failed: keep DEFERREDWR
+        LD (DEFERREDWR), A              ; A = 0
         RET
 
 ; This assumes that MBR is already in BLKDAT
