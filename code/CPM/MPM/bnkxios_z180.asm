@@ -208,7 +208,7 @@ WRITE:  LD      A, C
         LD      A, (WRTYPE)
         CP      2
         JR      NC, WR_NEW
-        CALL    GETBLK                  ; pre-read the 512-byte block
+WR_OLD: CALL    GETBLK                  ; pre-read the 512-byte block
         OR      A
         JR      NZ, RWERR
 WR_COPY:
@@ -225,7 +225,18 @@ WR_COPY:
         OR      A
         RET     Z
         JR      RWERR
-WR_NEW: CALL    BUFHIT                  ; block already buffered?
+; C = 2/3: the write allocated a new 2K block. Only its first record
+; proves that nothing of the block is on the card yet (CP/M 2.2's BDOS 40
+; zero-fills the block, then writes its record with C = 2), so any other
+; record takes the normal pre-read path.
+WR_NEW: LD      A, (SEKSEC)
+        AND     3
+        JR      NZ, WR_OLD              ; not the first record of a CF block
+        LD      A, (SEKTRK)
+        SUB     DPB_OFF & 0FFH
+        AND     BLS_CF - 1
+        JR      NZ, WR_OLD              ; not the first CF block of a 2K block
+        CALL    BUFHIT                  ; block already buffered?
         JR      Z, WR_COPY
         CALL    FLUSH                   ; write back the old block
         OR      A
@@ -836,6 +847,9 @@ DPBASE: DW      0, 0, 0, 0, DIRBUF, DPBLK, 0, ALV0
         DW      0, 0, 0, 0, DIRBUF, DPBLK, 0, ALV2
         DW      0, 0, 0, 0, DIRBUF, DPBLK, 0, ALV3
 
+DPB_OFF equ     17                      ; reserved tracks
+BLS_CF  equ     2048 / 512              ; CF blocks (tracks) per 2K block
+
 DPBLK:  DW      4                       ; SPT: 4 x 128 bytes per 512-byte block
         DB      4                       ; BSH  (BLS = 2048)
         DB      15                      ; BLM
@@ -845,7 +859,7 @@ DPBLK:  DW      4                       ; SPT: 4 x 128 bytes per 512-byte block
         DB      0FFH                    ; AL0
         DB      00H                     ; AL1
         DW      8000H                   ; CKS: permanent drive, no checking
-        DW      17                      ; OFF: reserved tracks
+        DW      DPB_OFF                 ; OFF: reserved tracks
 
 DIRBUF: DS      128                     ; directory buffer
 BLKDAT: DS      512                     ; CF block buffer
