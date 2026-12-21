@@ -41,7 +41,46 @@ BIOS_SECTRN: JP      BIOS_SECTRN_PROC
 
 BIOS_BOOT_PROC:
 		DI
-		LD SP, BIOS_STACK
+		LD SP, BIOS_STACK			; above SYS_CRC: outside the checked range
+
+		; Check the loaded system before anything in it is written to:
+		; CRC-16/ARC of CCP..SYS_CRC-1 must equal SYS_CRC, which crc.py
+		; patches into cpm22.bin at build time.
+		LD DE, CCP
+		LD BC, SYS_CRC-CCP
+		LD HL, 0000H
+CPM_CRC_LOOP:
+		LD A, (DE)
+		PUSH BC
+		CALL CRC16_ARC_F
+		POP BC
+		INC DE
+		DEC BC
+		LD A, B
+		OR C
+		JP NZ, CPM_CRC_LOOP
+		LD (BOOT_CRC), HL			; BOOT_CRC is past SYS_CRC
+		LD DE, (SYS_CRC)
+		OR A
+		SBC HL, DE
+		JP Z, CPM_CRC_OK
+		CALL IPUTS
+		DB 'System CRC error: expected 0x'
+		DB 00H
+		LD A, (SYS_CRC+1)
+		CALL HEXDUMP_A
+		LD A, (SYS_CRC)
+		CALL HEXDUMP_A
+		CALL IPUTS
+		DB ', got 0x'
+		DB 00H
+		CALL PRN_BOOT_CRC
+		CALL IPUTS
+		DB '. Image corrupt, halted.'
+		DB CR
+		DB 00H
+		JP ENDLESS_LOOP
+CPM_CRC_OK:
 
         ; Turn on ROM shadowing
         LD A, 68H      ; SCR bit 7 = 0, bit 6 = 1, bit 5 = 1, bit3 = 1 (disable ROMs), other bits = 0
@@ -87,32 +126,25 @@ CFVAR_INIT:
 		DB CR
 		DB 00H
 		CALL IPUTS
-		DB 'CRC: '
+		DB 'CRC: 0x'
 		DB 00H
-		LD DE, CCP
-		LD BC, BIOS_STACK_END-CCP
-		LD HL, 0000H
-CPM_CRC_LOOP:
-		LD A, (DE)
-		PUSH BC
-		CALL CRC16_ARC_F
-		POP BC
-		INC DE
-		DEC BC
-		LD A, B
-		OR C
-		JP NZ, CPM_CRC_LOOP
-		CALL PRN_ZERO_EX
-		LD A, H
-		CALL HEXDUMP_A
-		LD A, L
-		CALL HEXDUMP_A
-		CALL NEWLINE
+		CALL PRN_BOOT_CRC
+		CALL IPUTS
+		DB ' OK'
+		DB CR
+		DB 00H
 		XOR A
 		LD (IOBYTE), A
 		LD (CDISK), A
 		JP GOCPM
 	
+PRN_BOOT_CRC:
+		LD A, (BOOT_CRC+1)
+		CALL HEXDUMP_A
+		LD A, (BOOT_CRC)
+		CALL HEXDUMP_A
+		RET
+
 BIOS_WBOOT_PROC:
 		DI
 		; We can't just blindly set SP=bios_stack here because disk_read can overwrite it!
@@ -756,6 +788,13 @@ DISKA_DPB:
 				DB	00H			; AL1
 				DW	0000H		; CKS
 				DW	DPB_OFF		; OFF
+
+; Expected CRC-16/ARC of CCP..SYS_CRC-1. crc.py --patch writes it into the
+; last two bytes of cpm22.bin, so this must stay the last initialized data
+; of the BIOS: only DS may follow (p2bin does not store trailing DS).
+SYS_CRC:		DW	0FFFFH
+
+BOOT_CRC:		DS	2		; CRC computed at cold boot
 				
 DISKA_ALV:
 				DS	(4065/8)+1

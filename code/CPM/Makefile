@@ -39,8 +39,9 @@ bdos.p bdos.lst: bdos.asm
 bios_z180.p bios_z180.lst: bios_z180.asm
 	asl -o bios_z180.p -L -OLIST bios_z180.lst bios_z180.asm -cpu z180
 	
-cpm22.bin: ccp.p bdos.p bios_z180.p
+cpm22.bin: ccp.p bdos.p bios_z180.p crc.py
 	p2bin -l '$$00' ccp.p bdos.p bios_z180.p cpm22.bin
+	python3 crc.py --patch cpm22.bin || { rm -f cpm22.bin; exit 1; }
 
 clean:
 	rm -f *.p *.bin *.lst *.img
