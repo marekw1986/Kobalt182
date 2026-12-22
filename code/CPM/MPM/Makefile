@@ -129,6 +129,13 @@ map: MPM.SYS
 # too, relative to the CP/M directory; missing ones are skipped
 EXTRA_DIRS ?= adventure/adv-B03 basic zork1
 
+# MP/M II compatibility attributes for CP/M 2.2 programs, as FILE:ATTRS
+# (cpmchattr digits 1-4 = F1'-F4'; gensys.cfg must enable them):
+#   F1' open files read-only by default     F2' partial close by default
+#   F3' close despite an FCB checksum error F4' no FCB checksum checks
+# Without F3', ZORK1 RESTORE fails with "Close Checksum Error".
+COMPAT ?= ZORK1.COM:3
+
 image: mpm.img
 
 mpm.img: ../cpm22.bin MPMLDR.COM MPM.SYS SYSTEM.DAT $(DIST)/.unpacked Makefile \
@@ -148,6 +155,11 @@ mpm.img: ../cpm22.bin MPMLDR.COM MPM.SYS SYSTEM.DAT $(DIST)/.unpacked Makefile \
 	done
 	cd .. && cpmcp -f $(DISKFMT) MPM/$@ MPM/MPMLDR.COM MPM/MPM.SYS MPM/SYSTEM.DAT \
 		MPM/$(BUILD)/BNKXIOS.SPR 0:
+	for c in $(COMPAT); do \
+		f=$$(echo $${c%%:*} | tr A-Z a-z); \
+		(cd .. && cpmls -f $(DISKFMT) MPM/$@ 0:$$f) 2>/dev/null | grep -q .  || { echo "COMPAT: no $$f, skipped"; continue; }; \
+		(cd .. && cpmchattr -f $(DISKFMT) MPM/$@ $${c#*:} 0:$$f) || exit 1; \
+	done
 	# MP/M finds user-0 commands from the other user areas (console n
 	# starts in user n) only when they have the SYS attribute
 	for f in $(DIST)/*.PRL $(DIST)/*.COM; do n=$$(basename $$f); \
