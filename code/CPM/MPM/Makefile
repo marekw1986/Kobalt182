@@ -125,12 +125,21 @@ map: MPM.SYS
 ../cpm22.bin:
 	$(MAKE) -C .. cpm22.bin
 
+# Programs and games the CP/M image (../Makefile, poloncpm.img) carries
+# too, relative to the CP/M directory; missing ones are skipped
+EXTRA_DIRS ?= adventure/adv-B03 basic zork1
+
 image: mpm.img
 
-mpm.img: ../cpm22.bin MPMLDR.COM MPM.SYS SYSTEM.DAT $(DIST)/.unpacked Makefile
+mpm.img: ../cpm22.bin MPMLDR.COM MPM.SYS SYSTEM.DAT $(DIST)/.unpacked Makefile \
+		$(wildcard $(addprefix ../,$(addsuffix /*,$(EXTRA_DIRS))))
 	rm -f $@
 	cd .. && mkfs.cpm -f $(DISKFMT) -b cpm22.bin MPM/$@
 	cd .. && cpmcp -f $(DISKFMT) MPM/$@ ./filesystem/* 0:
+	for d in $(EXTRA_DIRS); do \
+		[ -d ../$$d ] || { echo "skipping missing ../$$d"; continue; }; \
+		(cd .. && cpmcp -f $(DISKFMT) MPM/$@ ./$$d/* 0:) || exit 1; \
+	done
 	cpm_has() { ls ../filesystem | tr a-z A-Z | grep -qx "$$1"; }; \
 	for f in $(DIST)/*.PRL $(DIST)/*.RSP $(DIST)/*.BRS $(DIST)/*.SPR $(DIST)/*.COM; do \
 		n=$$(basename $$f); [ $$n = MPMLDR.COM ] && continue; \
