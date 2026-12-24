@@ -98,6 +98,7 @@ class Board:
         self.ioreg[0x3A] = 0xF0              # CBAR reset value
         self.ramlbr = 0x00
         self.ramubr = 0x0F                   # as the CP/M BIOS leaves it (64K)
+        self.scr = 0x68                      # SCR (EFH), as the CP/M BIOS leaves it
         self.map = [0] * 16
         self.update_mmu()
         self.cf = CF(cfimage)
@@ -113,6 +114,15 @@ class Board:
         self.ticks = 0
         self.bad_ram = 0
         self.sys_bad = []
+        # Fault injection (the POLON 7880 fault): an IN from the CF card
+        # reads 00H when an interrupt is acknowledged right after it.  The
+        # byte is still taken from the card.  run() decides before each
+        # instruction whether the PRT0 interrupt will be taken after it.
+        self.cf_irq_fault = False
+        self.irq_after = False
+        self.cf_in_seen = False
+        self.cf_faults = 0          # CF reads forced to 00H
+        self.cf_fault_miss = 0      # prediction errors (should stay 0)
 
     # ---------------- MMU
     def update_mmu(self):
@@ -179,7 +189,14 @@ class Board:
                 return v
             return 0
         if 0xA0 <= lo <= 0xA7:
-            return self.cf.inp(lo - 0xA0)
+            v = self.cf.inp(lo - 0xA0)
+            if self.irq_after:
+                self.cf_in_seen = True
+                self.cf_faults += 1
+                return 0x00
+            return v
+        if lo == 0xEF:
+            return self.scr
         if lo == 0xE6:
             return self.ramubr
         if lo == 0xE7:
@@ -215,6 +232,9 @@ class Board:
         if 0xA0 <= lo <= 0xA7:
             self.cf.out(lo - 0xA0, v)
             return
+        if lo == 0xEF:
+            self.scr = v
+            return
         if lo == 0xE6:
             self.ramubr = v
         elif lo == 0xE7:
@@ -226,7 +246,19 @@ class Board:
         io = self.ioreg
         for _ in range(n):
             c0 = cpu.cycles
+            if self.cf_irq_fault:
+                # will PRT0 interrupt right after this instruction?  (an IN
+                # takes 5 simulated cycles and does not change IFF1)
+                tcr = io[0x10]
+                self.irq_after = bool(
+                    (tcr & 0x10) and cpu.iff1 and not cpu.halted and
+                    (self.tif0 or ((tcr & 0x01) and self.tmdr0 == 0 and
+                                   self.prt_acc + 5 >= 20)))
+                self.cf_in_seen = False
             cpu.step()
+            self.irq_after = False
+            faulted = self.cf_in_seen
+            self.cf_in_seen = False
             dt = cpu.cycles - c0
             for s in self.ser.values():
                 if s.hold > 0:
@@ -244,7 +276,11 @@ class Board:
                         self.tmdr0 -= 1
             if cpu.ei_pending:
                 cpu.ei_pending = False
+                if faulted:
+                    self.cf_fault_miss += 1
                 continue
             if self.tif0 and (io[0x10] & 0x10) and cpu.iff1:
                 vec = (cpu.i << 8) | (io[0x33] & 0xE0) | 0x04
                 cpu.interrupt(vec)
+            elif faulted:
+                self.cf_fault_miss += 1

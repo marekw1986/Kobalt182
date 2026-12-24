@@ -15,6 +15,8 @@ This directory builds banked MP/M II for the board. It produces:
 make            # downloads dist/ on first use, builds MPMLDR.COM + MPM.SYS
 make image      # mpm.img (also rebuilds ../cpm22.bin)
 make test       # boots mpm.img in the Z180 simulator and checks the result
+make test-image # mpm-test.img: mpm.img plus the hardware tests (hwtest/)
+make test-hw    # runs the hardware tests in the simulator, also with an injected fault
 make map        # prints the MP/M memory map
 make clean      # build results; distclean also removes dist/
 ```
@@ -78,9 +80,11 @@ Common memory holds the XIOS entry points for console, memory, clock and XFER, p
 python3 tools/sim/mpmtest.py --verbose mpm.img ../cpm22.bin
 ```
 
+`--cf-irq-fault` makes an IN from the CF card read 00H when an interrupt is acknowledged right after it, the fault found on the POLON 7880. The hardware tests and the procedure for the board are in [hwtest/README.md](hwtest/README.md).
+
 ## Known limitations
 
-* The build has only been run in the simulator, not on real hardware.
+* With one console the system has been run on a Kobalt182: see [hwtest/README.md](hwtest/README.md) for the tests and the procedure.
 * `CPU_HZ` must match the real PHI clock, or the system clock and ESCC B baud rate will be wrong. The default of 12.5 MHz matches the boot loader's 9600-baud setting.
-* ESCC B: the pin mux and SCR setup have not been checked against the schematic, which is why `NCONS` defaults to 1.
+* ESCC B (`NCONS=2`): the XIOS sets SCR bit 2, so the /TEND1//RTSB pin becomes /RTSB and RTS on the second serial port works (the boot loader and BIOS leave SCR at 60H/68H, where that pin is /TEND1). Bit 1 stays 0: ESCC channel B, not the 16550 MIMIC. Two consoles have only been run in the simulator; `NCONS` defaults to 1.
 * The DPB uses DSM = 4063, carried over from the CP/M BIOS, but the cpmtools diskdef implies 4091 blocks. This is the existing CP/M layout and was left unchanged.

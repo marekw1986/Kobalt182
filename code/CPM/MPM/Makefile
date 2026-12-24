@@ -4,6 +4,9 @@
 #   make image      mpm.img: the CP/M 2.2 boot disk plus MP/M II
 #   make map        print the MP/M II memory map
 #   make test       boot the image in the simulator (tools/sim) and check it
+#   make test-image mpm-test.img: mpm.img plus the hardware tests (TEST_TOOLS)
+#   make test-hw    run the hardware tests in the simulator, without and
+#                   with an injected CF/interrupt fault (see hwtest/README.md)
 #   make fetch      download the DRI MP/M II V2.1 distribution
 #   make clean      remove build results (keeps the download)
 #   make distclean  also remove the download
@@ -46,7 +49,7 @@ SYS_MODULES := RESBDOS.SPR XDOS.SPR BNKBDOS.SPR BNKXDOS.SPR TMP.SPR
 # settings, so that changing one on the command line rebuilds
 SETTINGS := $(BUILD)/settings.$(strip $(NCONS))-$(strip $(BAUDB))-$(strip $(TICKS))-$(strip $(CPU_HZ))-$(strip $(NBANKS))-$(strip $(COMMON))-$(subst $(space),_,$(strip $(RSPS)))
 
-.PHONY: all image map fetch test clean distclean
+.PHONY: all image map fetch test test-image test-hw clean distclean
 
 all: MPMLDR.COM MPM.SYS
 
@@ -176,8 +179,46 @@ test: mpm.img
 	$(PYTHON) tools/sim/mpmtest.py --consoles $(strip $(NCONS)) mpm.img ../cpm22.bin
 
 #--------------------------------------------------------------------------
+# Hardware tests (CP/M 2.2 .COM programs, hwtest/) and mpm-test.img, a
+# copy of mpm.img with them added.  build/hwtest/*.HEX are Intel HEX
+# copies for sending over the console (PIP X.HEX=CON:, then LOAD X).
+#--------------------------------------------------------------------------
+HWTEST     := $(BUILD)/hwtest
+HWTEST_SRC := hwtest/util.asm cf_mpm.asm ../../common/definitions.asm
+TEST_TOOLS ?= $(HWTEST)/CFTEST.COM $(HWTEST)/PORTTEST.COM
+
+# $(call HWASM,NAME): assemble $< into $(HWTEST)/NAME.COM and NAME.HEX
+define HWASM
+	mkdir -p $(HWTEST)
+	$(ASL) -q -cpu z180 -D CPU_HZ=$(strip $(CPU_HZ)),TICKS=$(strip $(TICKS)) \
+		-L -OLIST $(HWTEST)/$(1).lst -o $(HWTEST)/$(1).p $<
+	$(P2BIN) -q -l '$$00' -r '$$100-$$' $(HWTEST)/$(1).p $(HWTEST)/$(1).COM
+	p2hex -q -F Intel -r '$$100-$$' $(HWTEST)/$(1).p $(HWTEST)/$(1).HEX
+endef
+
+$(HWTEST)/CFTEST.COM $(HWTEST)/CFTEST.HEX &: hwtest/cftest.asm $(HWTEST_SRC) $(SETTINGS)
+	$(call HWASM,CFTEST)
+
+$(HWTEST)/PORTTEST.COM $(HWTEST)/PORTTEST.HEX &: hwtest/porttest.asm $(HWTEST_SRC) $(SETTINGS)
+	$(call HWASM,PORTTEST)
+
+test-image: mpm-test.img
+
+mpm-test.img: mpm.img $(TEST_TOOLS)
+	rm -f $@ $@.tmp
+	cp mpm.img $@.tmp
+	cd .. && cpmcp -f $(DISKFMT) MPM/$@.tmp $(abspath $(TEST_TOOLS)) 0:
+	mv $@.tmp $@
+
+# CP/M: CFTEST, PORTTEST; MP/M: CFTEST refuses, PORTTEST.  The second run
+# injects the POLON 7880 fault, which the tests must find.
+test-hw: mpm-test.img
+	$(PYTHON) tools/sim/hwtest.py mpm-test.img ../cpm22.bin
+	$(PYTHON) tools/sim/hwtest.py --cf-irq-fault mpm-test.img ../cpm22.bin
+
+#--------------------------------------------------------------------------
 clean:
-	rm -rf $(BUILD) MPMLDR.COM MPM.SYS SYSTEM.DAT mpm.img
+	rm -rf $(BUILD) MPMLDR.COM MPM.SYS SYSTEM.DAT mpm.img mpm-test.img
 
 distclean: clean
 	rm -rf $(DIST)

@@ -101,11 +101,15 @@ def main(argv=None):
     ap.add_argument('cpm')
     ap.add_argument('--consoles', type=int, default=1)
     ap.add_argument('--verbose', action='store_true')
+    ap.add_argument('--cf-irq-fault', action='store_true',
+                    help='an IN from the CF card reads 00H when an interrupt '
+                         'is acknowledged right after it (POLON 7880 fault)')
     a = ap.parse_args(argv)
 
     img = Path(a.image).read_bytes()
     cf = make_cf(img)
     b = Board(cf, echo=a.verbose)
+    b.cf_irq_fault = a.cf_irq_fault
     cpm = Path(a.cpm).read_bytes()
     b.ram[0xDC00:0xDC00 + len(cpm)] = cpm
     b.cpu.pc = 0xF200          # CP/M BIOS cold start
@@ -128,6 +132,8 @@ def main(argv=None):
         t.wait('A', '0A>')
     except (AssertionError, Trap) as e:
         print('\nFAIL: %s' % e)
+        if a.cf_irq_fault:
+            print('fault injection: %d CF reads forced to 00H' % b.cf_faults)
         return 1
     part = cf[PART_LBA * 512:(PART_LBA + PART_SECTORS) * 512]
     checks = [('COPY.SPR', 'BNKXIOS.SPR')]
@@ -142,9 +148,20 @@ def main(argv=None):
     if read_file(part, 'DUMP.PRL') is not None:
         print('FAIL: DUMP.PRL was not erased')
         ok = False
+    # SCR: ROMs stay disabled (bit 3); with two consoles ESCC B (bit 1 = 0)
+    # and its /RTSB pin (bit 2 = 1)
+    if not b.scr & 0x08:
+        print('FAIL: SCR = %02XH: ROM shadowing switched off' % b.scr)
+        ok = False
+    if a.consoles > 1 and (b.scr & 0x06) != 0x04:
+        print('FAIL: SCR = %02XH: ESCC B /RTSB not selected' % b.scr)
+        ok = False
     if b.sys_bad:
         print('FAIL: %s' % b.sys_bad)
         ok = False
+    if a.cf_irq_fault:
+        print('fault injection: %d CF reads forced to 00H (%d mispredicted)'
+              % (b.cf_faults, b.cf_fault_miss))
     print('%s: %d instructions, %d timer ticks, %d CF reads, %d CF writes, %.0f s'
           % ('PASS' if ok else 'FAIL', t.instr, b.ticks, b.cf.reads, b.cf.writes,
              time.time() - t0))

@@ -717,6 +717,15 @@ PUTS0W: IN0     A, (ESCC_A_CTRL)
 ; ESCC channel B: 8N1, x16, BAUDB baud, set up as the boot loader sets
 ; up channel A (WR9 is shared by both channels and left alone)
 INITESCCB:
+        ; SCR bit 1 = 0: ESCC channel B, not the 16550 MIMIC (TxDB, RxDB,
+        ; /CTSB); bit 2 = 1: the /TEND1//RTSB//HRxRDY pin is /RTSB (with
+        ; bit 2 = 0 it is /TEND1, and RTS on the second port stays off).
+        ; The other pins bit 2 switches (/DTR//REQB, /W//REQB) are not
+        ; connected on the Kobalt182.
+        IN0     A, (SCR)
+        AND     0FDH
+        OR      04H
+        OUT0    (SCR), A
         LD      HL, ESCCB_TAB
 INITB1: LD      A, (HL)
         CP      0FFH
